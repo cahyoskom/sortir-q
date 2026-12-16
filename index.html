@@ -1,0 +1,109 @@
+<!doctype html><html lang="id"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="manifest" href="manifest.json"><title>Sortir CP</title>
+<style>
+:root{color-scheme:light dark;--bg:#e9e4da;--c:#fff;--i:#17202a;--a:#0b5cad}
+@media(prefers-color-scheme:dark){:root{--bg:#151a20;--c:#222a33;--i:#eef1f4;--a:#6db3ff}}
+body{margin:0 auto;max-width:600px;padding:12px;background:var(--bg);color:var(--i);font:16px/1.4 system-ui}
+section,details,.h{background:var(--c);padding:10px;margin:0 0 10px;border-radius:6px}
+input,select,textarea,button{font:inherit;width:100%;box-sizing:border-box;padding:9px;margin:3px 0}
+button{background:var(--a);color:var(--c);border:0;border-radius:4px}
+.z{font-size:40px;font-weight:700}
+</style></head><body>
+<section><label>Scan paket<input type="file" id="foto" accept="image/*" capture="environment"></label>
+<div id="status">Siap.</div><textarea id="teks" rows="5" placeholder="Teks hasil scan"></textarea>
+<button id="cari">Cari zona</button></section>
+<div id="hasil"></div>
+<details><summary>Zona dan kurir</summary><div id="zona"></div></details>
+<details><summary>Data</summary>
+<label>Impor CSV<input type="file" id="csv" accept=".csv"></label>
+<div id="stat"></div>
+<button id="ekspor">Unduh cadangan</button><label>Pulihkan<input type="file" id="impor" accept=".json"></label>
+<button id="latih">Unduh data latih OCR</button></details>
+<script src="lib/tesseract.min.js"></script>
+<script>
+const $=i=>document.getElementById(i),KEY='sortirCP';
+const Z=[1,2,3].flatMap(a=>[1,2,3,4].map(b=>`CP-${a}-${b}`));
+let db={alamat:[],contoh:[],kurir:{},kamus:{},uji:0,benar:0};
+try{db=JSON.parse(localStorage.getItem(KEY))||db}catch(e){}
+const simpan=()=>{try{localStorage.setItem(KEY,JSON.stringify(db))}catch(e){alert('Gagal menyimpan. Unduh cadangan.')}stat()};
+const stat=()=>$('stat').textContent=`${db.alamat.length} alamat, ${db.contoh.length} contoh. Tebakan pertama benar ${db.benar}/${db.uji}`;
+const el=(t,x,c)=>{const e=document.createElement(t);e.textContent=x||'';if(c)e.className=c;return e};
+const norm=s=>(s||'').toLowerCase().replace(/\b(jalan|jln)\b/g,'jl').replace(/\bgang\b/g,'gg').replace(/[^a-z0-9]+/g,' ').trim();
+const kata=s=>norm(s).split(' ').filter(Boolean);
+const gram=s=>{const g=new Set();s=` ${s} `;for(let i=0;i<s.length-2;i++)g.add(s.slice(i,i+3));return g};
+const dice=(a,b)=>{let n=0;a.forEach(x=>b.has(x)&&n++);return 2*n/(a.size+b.size||1)};
+const zonaDari=s=>{const m=String(s||'').match(/([1-3])\s*-\s*([1-4])\b/);return m?`CP-${m[1]}-${m[2]}`:''};
+function cakup(f,toks){const w=kata(f);if(!w.length)return null;let t=0,n=0;
+ for(const k of w){const num=/\d/.test(k),g=gram(k),s=num?+toks.includes(k):Math.max(0,...toks.map(x=>dice(g,gram(x))));const b=num?2:1;t+=b*(s>.45?s:0);n+=b}return t/n}
+function skor(a,teks){const toks=kata(teks);let t=0,n=0;
+ for(const[v,b]of[[a.alamat,.5],[a.nama,.35],[a.gang,.15]]){const c=cakup(v,toks);if(c!==null){t+=c*b;n+=b}}
+ let s=n?t/n:0;
+ for(const k of['rt','rw']){const m=teks.match(new RegExp(`\\b${k}\\W*0*(\\d+)`,'i'));if(m&&a[k]&&+m[1]!==+a[k])s*=.7}
+ const g=gram(norm(teks));return Math.max(s,.95*Math.max(0,...db.contoh.filter(c=>c.id===a.id).map(c=>dice(g,gram(c.t)))))}
+
+// Zona dan kurir
+for(const z of Z){const l=el('label',z),i=el('input');i.value=db.kurir[z]||'';i.placeholder='Nama kurir';
+ i.onchange=()=>{db.kurir[z]=i.value.trim();simpan();if($('teks').value)cari()};l.append(i);$('zona').append(l)}
+
+let asli='',gambar='',pertama;
+function pilihZona(z){const s=el('select');s.append(new Option('Pilih zona',''));for(const x of Z)s.append(new Option(`${x} ${db.kurir[x]||''}`,x));s.value=z||'';return s}
+function belajar(a){const teks=$('teks').value;
+ db.uji++;if(a.id===pertama)db.benar++;
+ db.contoh.push({id:a.id,t:norm(teks)});
+ const m=db.contoh.filter(c=>c.id===a.id);if(m.length>15)db.contoh.splice(db.contoh.indexOf(m[0]),1);
+ // kamus koreksi: kata salah baca -> kata yang diketik pengguna
+ const x=asli.split(/\s+/),y=teks.split(/\s+/);
+ if(x.length===y.length)x.forEach((w,i)=>{if(w!==y[i]&&w.length>3&&!/\d/.test(w)&&dice(gram(w),gram(y[i]))>.3)db.kamus[w]=y[i]});
+ if(gambar)idb(s=>s.put({gambar,teks},Date.now()));
+ simpan();$('teks').value='';gambar='';$('hasil').replaceChildren(el('div','Tersimpan.','h'))}
+function cari(){const teks=$('teks').value,box=$('hasil');box.replaceChildren();if(!norm(teks))return;
+ const r=db.alamat.map(a=>({a,s:skor(a,teks)})).filter(x=>x.s>.3).sort((p,q)=>q.s-p.s).slice(0,3);
+ pertama=r[0]?.a.id;
+ const yakin=r[0]&&r[0].s>.65&&r[0].s-(r[1]?.s||0)>.12;
+ box.append(el('p',!r.length?'Alamat belum dikenal.':yakin?'Cocok. Cek lalu konfirmasi.':'RAGU. Cek label.'));
+ for(const{a,s}of r){const d=el('div','','h'),p=pilihZona(a.zona),b=el('button','Benar, simpan');
+  d.append(el('div',a.zona||'Zona kosong','z'),el('div',`Kurir: ${db.kurir[a.zona]||'belum diatur'}`),el('div',`${a.nama||''} ${a.alamat} RT ${a.rt||'-'} RW ${a.rw||'-'} (skor ${Math.round(s*100)})`),p,b);
+  b.onclick=()=>{if(!p.value)return alert('Pilih zona dulu');a.zona=p.value;belajar(a)};box.append(d)}
+ // alamat baru: saran zona dari gang yang sama
+ const toks=kata(teks),g=db.alamat.filter(a=>a.gang&&a.zona&&cakup(a.gang,toks)>.8),zs=[...new Set(g.map(a=>a.zona))];
+ const d=el('details'),n=el('input'),al=el('input'),gg=el('input'),p=pilihZona(zs.length===1?zs[0]:''),b=el('button','Simpan alamat baru');
+ n.placeholder='Nama penerima';al.placeholder='Alamat lengkap + nomor rumah';gg.placeholder='Nama gang/jalan';al.value=teks.replace(/\s+/g,' ').trim();
+ d.append(el('summary',zs.length===1?`Alamat baru (saran ${zs[0]} dari nama gang)`:'Alamat baru'),n,al,gg,p,b);
+ b.onclick=()=>{if(!p.value||!al.value.trim())return alert('Isi alamat dan zona');
+  const m=k=>(teks.match(new RegExp(`\\b${k}\\W*0*(\\d+)`,'i'))||[])[1]||'';
+  const a={id:'a'+Date.now(),nama:n.value,alamat:al.value,gang:gg.value,rt:m('rt'),rw:m('rw'),zona:p.value};db.alamat.push(a);pertama=null;belajar(a)};
+ box.append(d)}
+$('cari').onclick=cari;
+
+function idb(f){return new Promise((ok,no)=>{const o=indexedDB.open('latih',1);o.onupgradeneeded=()=>o.result.createObjectStore('s');o.onerror=()=>no(o.error);
+ o.onsuccess=()=>{const t=o.result.transaction('s','readwrite'),q=f(t.objectStore('s'));t.oncomplete=()=>{o.result.close();ok(q.result)};t.onerror=()=>no(t.error)}})}
+async function olah(file,biner){const im=await createImageBitmap(file),k=Math.min(3,1600/Math.max(im.width,im.height)),c=document.createElement('canvas');
+ c.width=im.width*k;c.height=im.height*k;const x=c.getContext('2d');
+ x.filter=biner?'grayscale(1) contrast(2.2)':'grayscale(1)';x.drawImage(im,0,0,c.width,c.height);return c}
+let w;
+$('foto').onchange=async e=>{const f=e.target.files[0];if(!f)return;$('status').textContent='Membaca...';$('hasil').replaceChildren();
+ try{w=w||await Tesseract.createWorker(['ind','eng'],1,{workerPath:'lib/worker.min.js',corePath:'lib',langPath:'lib'});
+  const c=await olah(f,false),A=(await w.recognize(c)).data,B=(await w.recognize(await olah(f,true))).data,h=A.confidence>B.confidence?A:B;
+  asli=h.text;gambar=c.toDataURL('image/jpeg',.7);
+  $('teks').value=asli.split(/(\s+)/).map(t=>db.kamus[t]||t).join('');
+  $('status').textContent=`Keyakinan OCR ${Math.round(h.confidence)}%`;cari()}
+ catch(x){$('status').textContent='OCR gagal: '+(x.message||x)}e.target.value=''};
+
+function baris(s){const sp=s.split('\n')[0].includes(';')?';':',',o=[[]];let v='',q=false;
+ for(let i=0;i<s.length;i++){const c=s[i];if(c==='"'){if(q&&s[i+1]==='"'){v+=c;i++}else q=!q}
+ else if(!q&&(c===sp||c==='\n')){o.at(-1).push(v.trim());v='';if(c==='\n')o.push([])}else v+=c}o.at(-1).push(v.trim());return o}
+$('csv').onchange=async e=>{const[h,...rs]=baris((await e.target.files[0].text()).replace(/^\uFEFF/,'')),H=h.map(norm);let n=0;
+ for(const r of rs){const am=(...k)=>{for(const x of k){const v=r[H.indexOf(x)];if(v)return v}return''};
+  const a={nama:am('nama penerima','nama'),alamat:am('alamat lengkap','alamat mentah','alamat'),gang:am('nama gang jl','gang'),rt:am('rt'),rw:am('rw'),zona:zonaDari(am('kode area','zona'))};
+  if(!a.alamat)continue;
+  const kur=am('nama kurir','kurir');if(a.zona&&kur&&!db.kurir[a.zona])db.kurir[a.zona]=kur;
+  const k=x=>norm(`${x.nama} ${x.alamat} ${x.rt} ${x.rw}`);
+  if(!db.alamat.some(x=>k(x)===k(a))){db.alamat.push({id:'a'+Date.now()+'-'+n,...a});n++}}
+ simpan();$('status').textContent=`${n} alamat masuk. Muat ulang untuk melihat nama kurir.`;e.target.value=''};
+function unduh(n,s){const a=el('a');a.href=URL.createObjectURL(new Blob([s]));a.download=n;a.click()}
+$('ekspor').onclick=()=>unduh('cadangan-sortir.json',JSON.stringify(db));
+$('latih').onclick=async()=>unduh('data-latih-ocr.json',JSON.stringify(await idb(s=>s.getAll())));
+$('impor').onchange=async e=>{try{const n=JSON.parse(await e.target.files[0].text());if(!Array.isArray(n.alamat))throw 0;db={...db,...n};simpan();location.reload()}catch(x){alert('File tidak valid')}};
+stat();if('serviceWorker'in navigator)navigator.serviceWorker.register('sw.js');
+</script></body></html>
